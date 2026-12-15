@@ -2,6 +2,9 @@ import { fitCanvas, layout, penAt } from "./paper.js";
 import { createInkLayer, createPencil, makePng, paintPaper, parkedPencil } from "./scene.js";
 import { clamp, mountSettings, settingsFrom } from "./settings.js";
 import { createWritingSound } from "./sound.js";
+import { createRegionInputs, normalizeRegions, placeRegions, regionItems } from "./fields.js";
+import { createRegionEditor, createTemplateLayer, layoutTemplate, normalizeTemplate } from "./template.js";
+import { createTemplateFlow } from "./import.js";
 
 const element = (id) => document.getElementById(id);
 const workspace = element("workspace");
@@ -31,6 +34,18 @@ let writerPreference = "";
 let writerScope = "";
 let available = { writers: [], sampling: false };
 let sections = [];
+// Applied template state is owned here. The import flow only holds a draft;
+// while a draft exists it is previewed instead of the applied template.
+let template = null;
+let regions = [];
+let draft = null;
+const regionJobs = new Map();
+let saveTimer = null;
+let saveWarned = false;
+let regionInputs = null;
+let regionEditor = null;
+let templateLayer = null;
+let flow = null;
 let items = [];
 let offset = { x: 0, y: 0 };
 let viewport = {};
@@ -50,14 +65,50 @@ function message(text = "", isError = false) {
 }
 
 function save() {
+  const state = { format: "inkzi-settings", version: 1, writer: writerPreference, writerScope, settings,
+    template,
+    regions: regions.map(({ id, label, x, row, width, rows, text, written, optionsKey, items }) =>
+      ({ id, label, x, row, width, rows, text, written, optionsKey, items })) };
   try {
-    const state = { format: "inkzi-settings", version: 1, writer: writerPreference, writerScope, settings };
     localStorage.setItem(storageKey, JSON.stringify(state));
-  } catch { /* The settings remain usable in memory. */ }
+    saveWarned = false;
+    return true;
+  } catch {
+    // Stroke data is the bulky part: keep template, geometry, and text so the
+    // page can be rewritten after a refresh, and say so instead of failing silently.
+    try {
+      const compact = { ...state, regions: state.regions.map((region) =>
+        ({ ...region, written: "", optionsKey: "", items: null })) };
+      localStorage.setItem(storageKey, JSON.stringify(compact));
+      if (!saveWarned) message("本地保存空间不足：已保存模板和文字，笔迹刷新后需要重新生成。", true);
+    } catch {
+      if (!saveWarned) message("本地保存失败：刷新后模板和设置可能丢失。", true);
+    }
+    saveWarned = true;
+    return false;
+  }
 }
 
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 300);
+}
+
+function generationOptions() {
+  const options = {};
+  if (writer.value) options.writer = writer.value;
+  if (available.sampling) {
+    const model = settings.model;
+    options.sampling = { temperature: model.temperature, top_k: model.topK, seed: model.seed };
+  }
+  return options;
+}
+
+const optionsKey = () => JSON.stringify(generationOptions());
+
+let stored = null;
 try {
-  const stored = JSON.parse(localStorage.getItem(storageKey));
+  stored = JSON.parse(localStorage.getItem(storageKey));
   if (stored?.format === "inkzi-settings" && stored.version === 1) {
     settings = settingsFrom(stored.settings);
     writerPreference = typeof stored.writer === "string" ? stored.writer : "";
@@ -142,9 +193,10 @@ function syncControls() {
   const hasInk = Boolean(scene.bounds);
   const playing = frame !== null || Boolean(request?.live && request.autoplay && !reducedMotion.matches);
   workspace.dataset.writing = String(playing || Boolean(request));
-  element("rewrite").disabled = Boolean(request) || !sections.length;
+  element("rewrite").disabled = Boolean(request) || regionJobs.size > 0 ||
+    (!sections.length && !regions.some((region) => region.text.trim()));
   element("replay").disabled = playButton.disabled = progress.disabled = !hasInk;
-  exportButton.disabled = !hasInk || exporting || Boolean(request?.presented);
+  exportButton.disabled = !scene.exportBounds || exporting || Boolean(request?.presented);
   const action = playing ? "暂停" : (position > 0 && position < scene.duration ? "继续" : "播放");
   playButton.dataset.playing = String(playing);
   playButton.setAttribute("aria-label", action);
@@ -197,13 +249,62 @@ function resizeScene(next, time) {
   syncControls();
 }
 
+const shownTemplate = () => (draft ? draft.template : template);
+const shownRegions = () => (draft ? draft.regions : regions);
+
+function placedRegions() {
+  return placeRegions(scene, shownRegions());
+}
+
+function syncRegions() {
+  const placed = placedRegions();
+  regionInputs?.sync(placed);
+  return placed;
+}
+
+function recompose(force = false) {
+  if (!scene && !force) return;
+  // Draft regions are geometry only; applied ink stays out of the preview.
+  const placed = draft ? [] : placedRegions();
+  items = flatten(sections).concat(regionItems(placed));
+  viewport = {};
+  arrange(true);
+  syncRegions();
+}
+
+function extentRows() {
+  return Math.max(shownTemplate()?.rows.length ?? 0,
+    ...shownRegions().map((region) => region.row + region.rows - 1), 0);
+}
+
+// Attach the printed template cells and the export bounds to a
+// freshly laid-out scene, whichever path produced it.
+function decorateScene(next) {
+  const shown = shownTemplate();
+  next.templateCells = shown ? layoutTemplate(next, shown).rows.flatMap((row) => row.cells) : [];
+  next.exportBounds = next.bounds ? [...next.bounds] : null;
+  for (const cell of next.templateCells) {
+    if (!cell.text && !cell.border) continue;
+    const cellBounds = [cell.left, cell.top, cell.left + cell.width, cell.top + cell.height];
+    next.exportBounds = next.exportBounds
+      ? [Math.min(next.exportBounds[0], cellBounds[0]), Math.min(next.exportBounds[1], cellBounds[1]),
+         Math.max(next.exportBounds[2], cellBounds[2]), Math.max(next.exportBounds[3], cellBounds[3])]
+      : cellBounds;
+  }
+  return next;
+}
+
 function arrange(force = false) {
   const width = paper.clientWidth, height = paperWindow.clientHeight;
   if (!width || (!force && viewport.width === width && viewport.height === height)) return;
   viewport = { width, height };
   const fraction = scene?.duration ? position / scene.duration : 0;
-  const next = layout(canvas.getContext("2d"), items, width, height, offset);
+  const shown = shownTemplate();
+  const next = decorateScene(layout(canvas.getContext("2d"), items, width, height, offset,
+    extentRows(), shown));
   resizeScene(next, next.duration * fraction);
+  syncRegions();
+  templateLayer?.render(scene, shown);
 }
 
 function drawParkedPencil() {
@@ -367,7 +468,11 @@ async function write(rewrite = false) {
     if (!rewrite && text.trim()) request.queued = true;
     return;
   }
-  if (rewrite ? !sections.length : !text.trim()) return;
+  if (rewrite && !sections.length) {
+    await rewriteRegions();
+    return;
+  }
+  if (!rewrite && !text.trim()) return;
 
   const oldText = writtenText();
   const separator = oldText && !/\s$/.test(oldText) && !/^\s/.test(text) ? " " : "";
@@ -375,12 +480,7 @@ async function write(rewrite = false) {
   const controller = new AbortController();
   const pending = { controller, queued: false, autoplay: true, redraw: null, presented: false,
     draft: rewrite ? null : { scrollTop: paperInput.scrollTop } };
-  const options = {};
-  if (writer.value) options.writer = writer.value;
-  if (available.sampling) {
-    const model = settings.model;
-    options.sampling = { temperature: model.temperature, top_k: model.topK, seed: model.seed };
-  }
+  const options = generationOptions();
 
   request = pending;
   if (pending.draft) {
@@ -404,8 +504,9 @@ async function write(rewrite = false) {
     if (!pending.presented && !generated.length && !partial.some((item) => item.strokes?.length || item.kind === "literal")) return;
     const nextSections = prefix.concat(generated);
     if (partial.length) nextSections.push({ ...preview.segment, ink: partial });
-    const nextItems = flatten(nextSections);
-    const next = layout(canvas.getContext("2d"), nextItems, paper.clientWidth, paperWindow.clientHeight, nextOffset);
+    const nextItems = flatten(nextSections).concat(draft ? [] : regionItems(placedRegions()));
+    const next = decorateScene(layout(canvas.getContext("2d"), nextItems, paper.clientWidth,
+      paperWindow.clientHeight, nextOffset, extentRows(), shownTemplate()));
     const first = !pending.presented;
     pending.live = Boolean(preview?.live?.strokes.length);
     let start = first && rewrite ? 0 : position;
@@ -456,7 +557,8 @@ async function write(rewrite = false) {
         pending.live = false;
         items = before.items;
         offset = before.offset;
-        const restored = layout(canvas.getContext("2d"), items, paper.clientWidth, paperWindow.clientHeight, offset);
+        const restored = decorateScene(layout(canvas.getContext("2d"), items, paper.clientWidth,
+          paperWindow.clientHeight, offset, extentRows(), shownTemplate()));
         resizeScene(restored, before.position);
         paperWindow.scrollTop = before.scrollTop;
       }
@@ -470,13 +572,22 @@ async function write(rewrite = false) {
       syncControls();
       placeEditor();
       if (success && pending.queued) write();
+      if (success) recompose();
+      if (success && rewrite) rewriteRegions();
     }
   }
+}
+
+function cancelRegionJobs() {
+  for (const job of regionJobs.values()) job.controller.abort();
+  regionJobs.clear();
+  regionInputs?.clearBusy();
 }
 
 function clearPage() {
   request?.controller.abort();
   request = null;
+  cancelRegionJobs();
   stop();
   if (scene.bounds && !reducedMotion.matches) {
     const leaving = document.createElement("canvas");
@@ -493,11 +604,176 @@ function clearPage() {
   sections = [];
   items = [];
   offset = { x: 0, y: 0 };
+  // Clear every stroke on the page, but keep the template geometry and the
+  // typed field text so each region can be written again with Enter.
+  regions = regions.map((region) => ({ ...region, written: "", optionsKey: "", items: null }));
   paperWindow.scrollTop = 0;
   paperInput.value = "";
+  recompose(true);
   canvas.setAttribute("aria-label", "手写轨迹");
-  message();
-  arrange(true);
+  save();
+  message(regions.length ? "已清页：模板和输入文字保留，在输入区按 Enter 可重新生成。" : "");
+  paperInput.focus({ preventScroll: true });
+}
+
+async function writeIntoRegion(id, text, force = false) {
+  const region = regions.find((entry) => entry.id === id);
+  if (!region) return;
+  const value = text.replace(/\r\n?/g, "\n").slice(0, 400);
+  const running = regionJobs.get(id);
+  if (running) {
+    // One generation per region; remember the latest commit for afterwards.
+    running.pending = value;
+    return;
+  }
+  if (!value.trim()) {
+    regions = regions.map((entry) => (entry.id === id
+      ? { ...entry, text: "", written: "", optionsKey: "", items: null } : entry));
+    regionInputs.set(id, "");
+    recompose(true);
+    save();
+    message("已清空「" + region.label + "」");
+    return;
+  }
+  const key = optionsKey();
+  if (!force && value === region.written && region.items?.length && key === region.optionsKey) return;
+
+  const controller = new AbortController();
+  const job = { controller, text: value, pending: null };
+  regionJobs.set(id, job);
+  regionInputs.setBusy(id, true);
+  syncControls();
+  message("正在写入「" + region.label + "」…");
+  try {
+    // The model normalizes a whole sequence into a fixed coordinate
+    // space, so a long field comes back squeezed into one tiny line.
+    // Generate in short chunks instead; each chunk keeps natural
+    // glyph size and the field layout wraps between chunks.
+    const units = [];
+    const lines = value.split("\n");
+    for (let index = 0; index < lines.length; index += 1) {
+      if (index) units.push({ kind: "break", text: "\n" });
+      const chars = [...lines[index]];
+      for (let start = 0; start < chars.length; start += 6) {
+        const chunk = chars.slice(start, start + 6).join("");
+        if (!chunk.trim() && chunk) {
+          units.push({ kind: "space", text: chunk });
+          continue;
+        }
+        if (!chunk) continue;
+        // A trailing space keeps the model from swallowing the
+        // chunk's last character (e.g. the 日 in a date); drop the
+        // space unit it returns so chunks join without a gap.
+        const generated = await generate(chunk + "  ", generationOptions(), controller.signal, () => {});
+        while (generated.at(-1)?.kind === "space") generated.pop();
+        units.push(...generated);
+        if (regionJobs.get(id) !== job) return;
+      }
+    }
+    if (regionJobs.get(id) !== job) return;
+    if (!units.some((unit) => unit.kind === "ink" || unit.kind === "literal")) {
+      throw new Error("「" + value + "」没有生成可用的笔迹。");
+    }
+    const current = regions.find((entry) => entry.id === id);
+    if (!current) return;
+    if (current.text !== value && job.pending === null) {
+      // The user kept typing: keep their text visible, drop the stale ink.
+      message("「" + region.label + "」的文字已变化，未覆盖新输入；按 Enter 重新生成。");
+      return;
+    }
+    regions = regions.map((entry) => (entry.id === id
+      ? { ...entry, items: units, written: value, optionsKey: key,
+          text: job.pending ?? entry.text } : entry));
+    recompose(true);
+    position = scene.duration;
+    draw();
+    save();
+    message("已写入「" + region.label + "」");
+  } catch (error) {
+    if (regionJobs.get(id) === job && error.name !== "AbortError") {
+      // Text stays in the box (dirty state) so the user can retry.
+      message(error.message || "写入失败。", true);
+      syncRegions();
+    }
+  } finally {
+    if (regionJobs.get(id) === job) {
+      regionJobs.delete(id);
+      regionInputs.setBusy(id, false);
+      syncControls();
+      const pending = job.pending;
+      if (pending !== null && (pending !== value || optionsKey() !== key)) {
+        writeIntoRegion(id, pending, pending === value)
+          .catch((error) => message(error.message || "写入失败。", true));
+      }
+    }
+  }
+}
+
+function commitRegion(id, text) {
+  writeIntoRegion(id, text).catch((error) => message(error.message || "写入失败。", true));
+}
+
+async function rewriteRegions() {
+  for (const region of [...regions]) {
+    if (region.text.trim()) await writeIntoRegion(region.id, region.text, true);
+  }
+}
+
+function buildRegionInputs() {
+  regionInputs.build(shownRegions(), { readonly: Boolean(draft) });
+}
+
+function applyTemplate(next) {
+  request?.controller.abort();
+  request = null;
+  stop();
+  cancelRegionJobs();
+  if (next.paper) {
+    settings = settingsFrom({ ...settings, paper: { ...settings.paper, ...next.paper } });
+    panel.sync(settings);
+    paperTint();
+  }
+  template = normalizeTemplate(next.template);
+  regions = normalizeRegions(next.regions.map((region, index) => ({
+    ...region, label: region.label || "输入区 " + (index + 1),
+    text: "", written: "", optionsKey: "", items: null,
+  })));
+  draft = null;
+  workspace.dataset.marking = "false";
+  regionEditor?.disable();
+  sections = [];
+  offset = { x: 0, y: 0 };
+  paperWindow.scrollTop = 0;
+  paperInput.value = "";
+  buildRegionInputs();
+  recompose(true);
+  position = 0;
+  redrawAppearance(true);
+  syncControls();
+  save();
+  message(template.page
+    ? "模板已应用：已按 Word 的" + (template.page.orientation === "landscape" ? "横向" : "纵向") +
+      "版式和行高摆好，在输入区里输入文字，按 Enter 生成手写笔迹。"
+    : "模板已应用：在输入区里输入文字，按 Enter 生成手写笔迹。");
+  const first = regions[0];
+  if (first) regionInputs.focus(first.id);
+}
+
+function resetTemplate() {
+  request?.controller.abort();
+  request = null;
+  stop();
+  cancelRegionJobs();
+  template = null;
+  regions = [];
+  draft = null;
+  workspace.dataset.marking = "false";
+  regionEditor?.disable();
+  buildRegionInputs();
+  templateLayer?.clear();
+  recompose(true);
+  save();
+  message("已移除模板");
   paperInput.focus({ preventScroll: true });
 }
 
@@ -522,7 +798,7 @@ function openSettings(open) {
 }
 
 async function exportPng() {
-  if (!scene.bounds || exporting) return;
+  if (!scene.exportBounds || exporting) return;
   exporting = true;
   syncControls();
   try {
@@ -565,7 +841,9 @@ playButton.addEventListener("click", () => {
   }
 });
 writer.addEventListener("change", () => { writerPreference = writer.value; save(); });
-paper.addEventListener("click", () => {
+paper.addEventListener("click", (event) => {
+  if (draft?.marking) return;
+  if (event.target.closest(".field-box, #region-layer, #editor, button, textarea, select, a")) return;
   if (document.activeElement !== paperInput) focusPaper();
 });
 paperInput.addEventListener("compositionstart", () => { composing = true; });
@@ -611,8 +889,78 @@ document.addEventListener("visibilitychange", () => {
 
 panel.sync(settings);
 panel.showSampling(false);
+regions = normalizeRegions(stored?.regions);
+template = normalizeTemplate(stored?.template);
+if (!template) regions = [];
+templateLayer = createTemplateLayer(element("template-layer"));
+regionInputs = createRegionInputs(element("field-layer"), {
+  onInput(id, text) {
+    regions = regions.map((entry) => (entry.id === id ? { ...entry, text } : entry));
+    saveSoon();
+  },
+  onCommit: commitRegion,
+});
+buildRegionInputs();
+regionEditor = createRegionEditor(element("region-layer"), {
+  onChange(next) {
+    flow.addRegion(next.at(-1));
+  },
+});
+
+let focusBeforeDraft = null;
+flow = createTemplateFlow({
+  onOpen() {
+    element("template-current").hidden = !template;
+    if (!draft) {
+      const active = document.activeElement;
+      focusBeforeDraft = active?.classList?.contains("field-box") ? active.id.replace(/^region-/, "") : null;
+    }
+  },
+  onDraft(next) {
+    draft = { template: next.template, regions: normalizeRegions(next.regions), marking: Boolean(next.marking) };
+    workspace.dataset.marking = String(draft.marking);
+    regionEditor.setRegions(draft.regions);
+    buildRegionInputs();
+    recompose(true);
+    if (draft.marking && scene) regionEditor.enable(scene);
+    else regionEditor.disable();
+  },
+  onCancel() {
+    draft = null;
+    workspace.dataset.marking = "false";
+    regionEditor.disable();
+    buildRegionInputs();
+    recompose(true);
+    if (focusBeforeDraft && regions.some((region) => region.id === focusBeforeDraft)) {
+      regionInputs.focus(focusBeforeDraft);
+    } else {
+      paperInput.focus({ preventScroll: true });
+    }
+    focusBeforeDraft = null;
+  },
+  onApply(next) {
+    applyTemplate(next);
+    focusBeforeDraft = null;
+  },
+});
+element("template-remove").addEventListener("click", () => {
+  flow.discard();
+  element("template-current").hidden = true;
+  resetTemplate();
+});
 paperTint();
 arrange();
+recompose(true);
+if (template && /\.docx$/i.test(template.filename) && !template.contentWidth) {
+  // Imported before Word geometry was kept: the proportions cannot
+  // be recovered from the stored rows, so say what fixes it.
+  message("这个 Word 模板是旧版导入的，版式比例没有保存。重新导入一次 Word 文件，就会按原版式摆好。", true);
+}
+if (scene.bounds) {
+  position = scene.duration;
+  draw();
+  syncControls();
+}
 new ResizeObserver(() => arrange()).observe(paperWindow);
 loadCapabilities();
-paperInput.focus({ preventScroll: true });
+if (!regions.length) paperInput.focus({ preventScroll: true });

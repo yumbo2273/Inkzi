@@ -11,6 +11,9 @@
 <body>
   <main class="workspace" id="workspace" aria-label="Inkzi 笔迹预览">
     <nav id="toolbar" class="toolbar paper-controls" aria-label="纸面工具">
+      <button type="button" id="template-open" aria-label="新建模板" title="新建模板">
+        <span class="icon icon-import" aria-hidden="true"></span><span class="tool-label">模板</span>
+      </button>
       <button type="button" id="clear" aria-label="清页" title="清页">
         <span class="icon icon-clear" aria-hidden="true"></span><span class="tool-label">清页</span>
       </button>
@@ -27,6 +30,9 @@
           <canvas id="sheet" aria-hidden="true"></canvas>
           <canvas id="ink" role="img" aria-label="手写轨迹"></canvas>
           <div id="pen-pose" class="pen-pose" aria-hidden="true"><canvas id="pen"></canvas></div>
+          <div id="template-layer" class="template-layer" aria-hidden="true"></div>
+          <div id="region-layer" class="region-layer"></div>
+          <div id="field-layer" class="field-layer"></div>
           <div id="pending-draft" class="pending-draft" aria-hidden="true" hidden></div>
           <div id="editor" class="editor">
             <textarea id="paper-input" class="paper-input" rows="1" spellcheck="false" wrap="soft"
@@ -77,6 +83,48 @@
         </div>
       </div>
     </aside>
+
+    <section id="template-panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="template-title" hidden>
+      <div class="import-card">
+        <header class="inspector-heading">
+          <h2 id="template-title">新建模板</h2>
+          <div class="inspector-actions">
+            <button type="button" id="template-close" aria-label="关闭模板">×</button>
+          </div>
+        </header>
+        <div class="import-body">
+          <ol class="steps" id="template-steps">
+            <li data-step="1">导入表格或文本</li>
+            <li data-step="2">在纸面划定输入区</li>
+            <li data-step="3">应用模板</li>
+          </ol>
+          <div id="template-drop" class="import-drop" tabindex="0" role="button">
+            <p class="import-drop-title">把 Word 模板、表格或文本拖到这里，或点选文件</p>
+            <p class="import-hint">支持 .docx / .csv / .tsv / .md / .txt，Word 里的空格会自动设为输入区</p>
+            <input type="file" id="template-file" accept=".docx,.csv,.tsv,.md,.txt,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+          </div>
+          <label class="import-row import-row-text">
+            <span>模板内容（可直接编辑）</span>
+            <textarea id="template-text" rows="7" spellcheck="false"
+                      placeholder="也可以直接粘贴：&#10;姓名,年龄,备注&#10;张三,28,已签到"></textarea>
+          </label>
+          <div class="import-row" id="region-readout" hidden>
+            <span>已划定输入区</span>
+            <ul id="region-list" class="region-list"></ul>
+          </div>
+          <div class="import-row" id="template-current" hidden>
+            <span>纸面上已有应用中的模板。新建会替换它；也可以直接移除。</span>
+            <button type="button" id="template-remove">移除当前模板</button>
+          </div>
+          <div class="import-row" id="apply-row" hidden>
+            <button type="button" id="region-start">开始在纸面划定</button>
+            <button type="button" id="region-undo" disabled>撤销一个</button>
+            <button type="button" id="template-apply" disabled>应用模板</button>
+          </div>
+          <p id="template-status" class="import-status" role="status"></p>
+        </div>
+      </div>
+    </section>
   </main>
 
 </body>

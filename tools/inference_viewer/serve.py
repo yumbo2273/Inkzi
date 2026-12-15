@@ -22,6 +22,10 @@ ASSETS = {
     "/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
     "/scene.js": ("scene.js", "text/javascript; charset=utf-8"),
     "/sound.js": ("sound.js", "text/javascript; charset=utf-8"),
+    "/fields.js": ("fields.js", "text/javascript; charset=utf-8"),
+    "/import.js": ("import.js", "text/javascript; charset=utf-8"),
+    "/template.js": ("template.js", "text/javascript; charset=utf-8"),
+    "/docx.js": ("docx.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -39,6 +43,11 @@ def sampling_options(value):
 
 
 class ViewerHandler(BaseHTTPRequestHandler):
+    # Keep connections alive properly: with the HTTP/1.0 default, Chrome's
+    # parallel module loads occasionally reuse a closing socket and the
+    # last scripts fail with ERR_CONNECTION_RESET, leaving dead buttons.
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *args, generate, writers, capabilities, lock, **kwargs):
         self.generate = generate
         self.writers = writers

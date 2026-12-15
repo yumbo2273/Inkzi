@@ -1,4 +1,5 @@
 import { clamp, paperFont } from "./settings.js";
+import { regionBox, templateFrame } from "./template.js";
 
 const mix = (a, b, t) => a + (b - a) * t;
 const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -61,17 +62,25 @@ function layStroke(raw, start, em) {
   };
 }
 
-export function layout(context, items, width, viewportHeight, offset) {
+export function layout(context, items, width, viewportHeight, offset, extentRows = 0, template = null) {
   const narrow = width < 620;
-  const em = (narrow ? .82 : 1) * 59;
-  const margin = Math.min(narrow ? 25 : 56, width * .19);
+  // A Word template brings its own frame: the form is scaled to the
+  // paper width at its printed proportions and orientation, and the
+  // freehand ruled geometry only fills in around it.
+  const frame = templateFrame(width, template);
+  const em = frame
+    ? Math.max(34, Math.min(59, frame.lineHeight * 1.18))
+    : (narrow ? .82 : 1) * 59;
+  const margin = frame ? frame.left : Math.min(narrow ? 25 : 56, width * .19);
   const lineWidth = narrow ? 520 : 1040;
   const penRoom = narrow ? 8 : 40;
-  const available = Math.max(1, Math.min(lineWidth, width - 2 * margin - Math.min(penRoom, width * .14)));
+  const available = frame ? frame.width
+    : Math.max(1, Math.min(lineWidth, width - 2 * margin - Math.min(penRoom, width * .14)));
   const right = margin + available;
   // Keep the first strokes below the controls at the top of the paper.
-  const firstRule = Math.round(Math.max(em * 1.66, 57 + em * .9));
-  const ruleGap = Math.round(em * 1.45);
+  const ruleGap = frame ? frame.lineHeight : Math.round(em * 1.45);
+  const firstRule = frame ? frame.top + ruleGap
+    : Math.round(Math.max(em * 1.66, 57 + em * .9));
   const fontSize = Math.max(14, Math.round(em * .63));
   const font = fontSize + "px " + paperFont;
   const draftSize = Math.max(16, Math.round(em * .62));
@@ -154,6 +163,121 @@ export function layout(context, items, width, viewportHeight, offset) {
       case "move":
         move(item);
         continue;
+      case "pinned": {
+        // A field lays its own units out inside its box: advances accumulate,
+        // literals and spaces keep their place, lines wrap to the box width,
+        // and the whole field shrinks until it fits its rows.
+        const box = frame && item.region ? regionBox(frame, item.region) : item.box;
+        item.box = box;
+        const rows = Math.max(1, item.rows || 1);
+        const lineHeight = box.height / rows;
+        // Model sequences shrink as they grow: a long field's glyphs
+        // arrive well under the em the box font size assumes. Scale
+        // ink up so the median glyph height reaches .8em, keeping
+        // advances in step so wrapping still matches the strokes.
+        const extents = item.items
+          .filter((unit) => unit.kind === "ink")
+          .map((unit) => {
+            let low = Infinity, high = -Infinity;
+            for (const stroke of unit.strokes) {
+              for (const [, py] of stroke) {
+                if (py < low) low = py;
+                if (py > high) high = py;
+              }
+            }
+            return high - low;
+          })
+          .filter((extent) => Number.isFinite(extent) && extent > .05)
+          .sort((a, b) => a - b);
+        const medianExtent = extents.length
+          ? extents[Math.floor(extents.length / 2)] : .8;
+        const inkBoost = Math.max(1, Math.min(1.8, .8 / medianExtent));
+        const unitWidth = (unit, scale) => {
+          if (unit.kind === "ink") return unit.advance * box.fontSize * scale * inkBoost;
+          if (unit.kind === "space") {
+            let spaces = 0;
+            for (const char of unit.text) spaces += char === "\t" ? 4 : 1;
+            return wordSpace * box.fontSize * spaces * scale;
+          }
+          if (unit.kind === "literal") {
+            context.font = Math.max(6, box.fontSize * scale) + "px " + paperFont;
+            return context.measureText(unit.text).width + .07 * box.fontSize * scale;
+          }
+          return 0;
+        };
+        const wrap = (scale) => {
+          const lines = [[]];
+          let used = 0;
+          for (const unit of item.items) {
+            if (unit.kind === "break") {
+              lines.push([]);
+              used = 0;
+              continue;
+            }
+            const advance = unitWidth(unit, scale);
+            if (used > 0 && used + advance > box.width + .01) {
+              lines.push([]);
+              used = 0;
+              if (unit.kind === "space") continue;
+            }
+            lines.at(-1).push({ unit, advance });
+            used += advance;
+          }
+          return lines;
+        };
+        const fits = (scale) => {
+          const lines = wrap(scale);
+          return lines.length <= rows &&
+            lines.every((line) => line.reduce((sum, part) => sum + part.advance, 0) <= box.width + .01);
+        };
+        let scale = 1;
+        if (!fits(1)) {
+          let low = .04, high = 1;
+          for (let i = 0; i < 28; i += 1) {
+            const middle = (low + high) / 2;
+            if (fits(middle)) low = middle;
+            else high = middle;
+          }
+          scale = low;
+        }
+        const lines = wrap(scale);
+        const inkScale = box.fontSize * scale * inkBoost;
+        lines.forEach((line, lineIndex) => {
+          let x = box.left;
+          // Centre the glyph in its line: ink rises about .8em above
+          // the baseline and sits a little below it.
+          const baselineY = box.top + lineHeight * (lineIndex + .5)
+            + inkScale * .34;
+          for (const { unit, advance } of line) {
+            if (unit.kind === "ink") {
+              for (const stroke of unit.strokes) {
+                if (!stroke.length) continue;
+                const points = stroke.map(([px, py]) => [x + px * inkScale, baselineY + py * inkScale]);
+                travel(points[0]);
+                const action = layStroke(points, time, inkScale);
+                addDrawing(action);
+                action.baseline = baselineY;
+                time = action.end;
+                last = action.points.at(-1);
+                extraPause = motion.lift;
+              }
+            } else if (unit.kind === "literal") {
+              const size = Math.max(6, box.fontSize * scale);
+              travel([x + advance * .5, baselineY - size * .22]);
+              const action = { kind: "literal", text: unit.text, x, y: baselineY,
+                font: size + "px " + paperFont, start: time, end: time,
+                bounds: [x, baselineY - size, x + advance, baselineY] };
+              addDrawing(action);
+              action.baseline = baselineY;
+              last = [x + advance, baselineY];
+              extraPause = motion.wordPause;
+            }
+            x += advance;
+          }
+        });
+        extraPause += motion.wordPause;
+        continue;
+      }
       case "break":
         nextLine();
         continue;
@@ -229,12 +353,20 @@ export function layout(context, items, width, viewportHeight, offset) {
 
   if (previousInk) leaveSpace();
   if (offset.x || offset.y || offset.lineStart) move(offset);
+  const pinned = items.filter((item) => item.kind === "pinned" && item.box);
+  for (const item of pinned) {
+    includePoint(bounds, item.box.left, item.box.top);
+    includePoint(bounds, item.box.left + item.box.width, item.box.top + item.box.height);
+  }
   const editor = { x: left, y: baseline, width: Math.max(1, right - left), fontSize: draftSize };
   const maxBaseline = Math.max(baseline, bounds[3]);
   return {
     actions, drafts, width, margin, right, firstRule, ruleGap, em, font, draftFont, draftSize, editor,
+    frame,
     bounds: Number.isFinite(bounds[0]) ? bounds : null,
-    height: Math.ceil(Math.max(viewportHeight, maxBaseline + Math.max(74, ruleGap * .72))),
+    height: Math.ceil(Math.max(viewportHeight, maxBaseline + Math.max(74, ruleGap * .72),
+      frame ? frame.top + frame.height + 72
+        : extentRows ? firstRule + extentRows * ruleGap + Math.max(74, ruleGap * .72) : 0)),
     duration: Math.max(time, draftEnd),
   };
 }

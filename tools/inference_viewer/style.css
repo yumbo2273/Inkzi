@@ -298,6 +298,16 @@ input[type="range"] { accent-color: var(--accent); }
   border-width: 0 0 1.25px 1.25px;
   transform: rotate(-9deg);
 }
+.icon-import::before {
+  inset: 5px 1px 1px;
+  border: 1.3px solid currentColor;
+  border-radius: 2px;
+}
+.icon-import::after {
+  inset: 1px 4px 6px;
+  background: currentColor;
+  clip-path: polygon(39% 100%, 61% 100%, 61% 28%, 89% 51%, 100% 38%, 50% 0, 0 38%, 11% 51%, 39% 28%);
+}
 
 .inspector {
   position: absolute;
@@ -389,6 +399,162 @@ input[type="range"] { accent-color: var(--accent); }
   .tool-label { display: none; }
   .playback button { width: 42px; flex-basis: 42px; }
 }
+/* Fixed-coordinate fill-in boxes. The box sits inside its template
+   cell, so it draws no border of its own; hover and focus tint it. */
+.field-layer { position: absolute; inset: 0 auto auto 0; z-index: 3; pointer-events: none; }
+.field-box {
+  position: absolute;
+  display: block;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 2px;
+  color: color-mix(in srgb, var(--paper-ui) 62%, transparent);
+  background: transparent;
+  font: inherit;
+  line-height: 1.2;
+  resize: none;
+  overflow: hidden;
+  pointer-events: auto;
+  transition: background-color 120ms ease;
+}
+.field-box::placeholder { color: color-mix(in srgb, var(--paper-ui) 32%, transparent); }
+.field-box:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.field-box:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: -1.5px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.field-box[data-filled="true"][data-inked="true"][data-dirty="false"] { color: transparent; }
+.field-box[data-filled="true"]:focus-visible,
+.field-box[data-dirty="true"],
+.field-box[data-busy="true"] { color: color-mix(in srgb, var(--paper-ui) 62%, transparent); }
+.field-box[data-busy="true"] {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1.5px;
+}
+.workspace[data-marking="true"] .field-box { pointer-events: none; }
+
+.import-panel {
+  position: absolute;
+  z-index: 8;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--top) var(--right) var(--bottom) var(--left);
+  background: #233f3033;
+  backdrop-filter: blur(2px);
+}
+.import-card {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 18px 46px #233f3036;
+}
+.import-body { display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow: auto; }
+.import-drop {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  padding: 22px 16px;
+  border: 1.5px dashed var(--border);
+  border-radius: 9px;
+  text-align: center;
+  cursor: pointer;
+}
+.import-drop:hover, .import-drop[data-over="true"] { border-color: var(--accent); background: #e7efe9; }
+.import-drop-title { font-size: .94rem; font-weight: 620; }
+.import-hint { font-size: .79rem; color: var(--muted); }
+.import-row { display: grid; gap: 6px; font-size: .84rem; color: var(--muted); }
+.import-row select, .import-row textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--ink);
+  background: #fff;
+  font: inherit;
+  resize: vertical;
+}
+.import-row textarea { line-height: 1.45; }
+.import-status { min-height: 1.2em; font-size: .82rem; color: var(--muted); }
+.import-status[data-error="true"] { color: #96331f; }
+.import-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.import-actions .primary { border-color: var(--accent); background: var(--accent); color: #f6fbf7; }
+.import-actions .primary:hover:not(:disabled) { background: #1a4a3e; }
+
+
+/* Template cells, drawn under the ink. */
+.template-layer {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.template-cell {
+  position: absolute;
+  display: flex;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 0 4px;
+  color: color-mix(in srgb, var(--paper-ui) 88%, transparent);
+  line-height: 1.18;
+  white-space: pre;
+}
+/* Printed-form borders: data-border lists the sides to draw (t/l/r/b). */
+.template-cell[data-border] { border: 0 solid color-mix(in srgb, var(--paper-ui) 85%, transparent); }
+.template-cell[data-border*="t"] { border-top-width: 1.5px; }
+.template-cell[data-border*="l"] { border-left-width: 1.5px; }
+.template-cell[data-border*="r"] { border-right-width: 1.5px; }
+.template-cell[data-border*="b"] { border-bottom-width: 1.5px; }
+
+/* Region selection overlay, active only while carving. */
+.region-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.region-layer[data-active="true"] { pointer-events: auto; cursor: crosshair; }
+.region-draft {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  border-radius: 4px;
+  background: #215b4d14;
+  pointer-events: none;
+}
+
+.region-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: .82rem; }
+.region-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.region-list button {
+  min-height: 24px;
+  padding: 0 7px;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.steps { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: .8rem; }
+.steps li {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  text-align: center;
+}
+.steps li[data-active="true"] { border-color: var(--accent); color: var(--accent); font-weight: 620; }
+.steps li[data-done="true"] { border-color: var(--accent); background: #e7efe9; color: var(--accent); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

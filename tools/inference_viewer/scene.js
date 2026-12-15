@@ -90,11 +90,14 @@ export function paintPaper(ctx, scene, options, view = { x: 0, y: 0, width: scen
   ctx.save();
   ctx.fillStyle = paper.color;
   ctx.fillRect(x, y, width, height);
-  const pattern = texturePattern(ctx, paper, zoom);
+  // Pure white stays pure white: no texture or lighting tint over it.
+  const plainWhite = String(paper.color).toLowerCase() === "#ffffff";
+  const pattern = plainWhite ? null : texturePattern(ctx, paper, zoom);
   if (pattern) {
     ctx.fillStyle = pattern;
     ctx.fillRect(x, y, width, height);
   }
+  if (!plainWhite) {
   const lighting = ctx.createRadialGradient(x + width * .35, y + height * .2, 0,
     x + width * .45, y + height * .26, Math.max(width, height) * .9);
   lighting.addColorStop(0, "rgba(255,253,237,.07)");
@@ -102,12 +105,22 @@ export function paintPaper(ctx, scene, options, view = { x: 0, y: 0, width: scen
   lighting.addColorStop(1, "rgba(63,54,48,.1164)");
   ctx.fillStyle = lighting;
   ctx.fillRect(x, y, width, height);
+  }
 
   const top = Math.max(0, y);
   const bottom = y + height;
   ctx.lineCap = "butt";
   ctx.strokeStyle = ctx.fillStyle = paper.ruleColor;
-  if (paper.type !== "blank") {
+  if (paper.type !== "blank" && scene.frame && paper.type === "lined") {
+    // Ruled paper under a form: rules follow the template rows.
+    scene.frame.rowTops.forEach((rowTop, index) => {
+      const yy = scene.frame.top + rowTop + scene.frame.rowHeights[index];
+      if (yy >= top && yy < bottom) {
+        printRule(ctx, scene.frame.left, scene.frame.left + scene.frame.width,
+          yy, false, rules.seed + index, paper);
+      }
+    });
+  } else if (paper.type !== "blank") {
     const firstIndex = Math.floor((top - scene.firstRule) / scene.ruleGap);
     const first = scene.firstRule + firstIndex * scene.ruleGap;
     const pitch = paper.type === "lined" ? scene.ruleGap : scene.ruleGap / 2;
@@ -131,7 +144,7 @@ export function paintPaper(ctx, scene, options, view = { x: 0, y: 0, width: scen
       }
     }
   }
-  if (paper.type !== "blank") {
+  if (paper.type !== "blank" && !scene.frame) {
     const xx = Math.max(1, scene.margin - paper.marginOffset);
     ctx.strokeStyle = paper.marginColor;
     ctx.globalAlpha = paper.marginStrength;
@@ -227,7 +240,7 @@ function paintAction(ctx, scene, action, time, ink, paperColor) {
     paintInk(ctx, action, time, ink, paperColor);
   } else if (action.kind === "literal" || action.kind === "mark") {
     ctx.save();
-    ctx.font = scene.font;
+    ctx.font = action.font || scene.font;
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = ink.color;
     ctx.globalAlpha = ink.opacity;
@@ -493,22 +506,63 @@ export function createPencil(canvas) {
 }
 
 export function makePng(scene, settings) {
-  const width = 1440, height = 936;
+  const [x0, y0, x1, y1] = scene.exportBounds || scene.bounds;
+  const spanX = Math.max(x1 - x0, scene.em * .62);
+  const spanY = Math.max(y1 - y0, scene.em);
+  // The export follows the content's own orientation: a landscape
+  // form exports landscape, not letterboxed into a fixed frame.
+  const padding = 72;
+  const fit = Math.min(1600 / (spanX + padding * 2), 1600 / (spanY + padding * 2), 2);
+  const width = Math.round((spanX + padding * 2) * fit);
+  const height = Math.round((spanY + padding * 2) * fit);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
-  const padding = 84;
-  const [x0, y0, x1, y1] = scene.bounds;
-  const spanX = Math.max(x1 - x0, scene.em * .62);
-  const spanY = Math.max(y1 - y0, scene.em);
-  const scale = Math.min((width - 2 * padding) / spanX, (height - 2 * padding) / spanY);
+  const scale = fit;
   const x = (width - (x1 + x0) * scale) * .5;
   const y = (height - (y1 + y0) * scale) * .5;
   ctx.translate(x, y);
   ctx.scale(scale, scale);
   paintPaper(ctx, scene, settings.paper, { x: -x / scale, y: -y / scale, width: width / scale, height: height / scale }, scale);
   const ink = { ...brush, ...settings.ink };
+  if (scene.templateCells?.length) {
+    ctx.save();
+    ctx.fillStyle = ink.color;
+    ctx.globalAlpha = .88;
+    ctx.textBaseline = "alphabetic";
+    for (const cell of scene.templateCells) {
+      if (cell.border) {
+        ctx.save();
+        ctx.globalAlpha = .9;
+        ctx.strokeStyle = ink.color;
+        ctx.lineWidth = cell.borderWidth ?? 1.5;
+        const right = cell.left + cell.width, bottom = cell.top + cell.height;
+        ctx.beginPath();
+        if (cell.border.includes("t")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(right, cell.top); }
+        if (cell.border.includes("l")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(cell.left, bottom); }
+        if (cell.border.includes("r")) { ctx.moveTo(right, cell.top); ctx.lineTo(right, bottom); }
+        if (cell.border.includes("b")) { ctx.moveTo(cell.left, bottom); ctx.lineTo(right, bottom); }
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (!cell.text) continue;
+      const family = cell.fontFamily
+        ? '"' + cell.fontFamily + '", "Songti SC", "STSong", SimSun, serif'
+        : scene.font.split("px ").slice(1).join("px ");
+      ctx.font = (cell.weight ?? 400) + " " + cell.fontSize + "px " + family;
+      ctx.textAlign = cell.align ?? "left";
+      const pad = cell.pad ?? 4;
+      const textX = cell.align === "center" ? cell.left + cell.width / 2
+        : cell.align === "right" ? cell.left + cell.width - pad : cell.left + pad;
+      const textY = cell.valign === "top" ? cell.top + cell.fontSize * .98
+        : cell.valign === "bottom" ? cell.top + cell.height - cell.fontSize * .22
+        : cell.top + cell.height / 2 + cell.fontSize * .35;
+      ctx.fillText(cell.text, textX, textY, Math.max(1, cell.width - pad * 2));
+    }
+    ctx.textAlign = "left";
+    ctx.restore();
+  }
   for (const action of scene.actions) paintAction(ctx, scene, action, Infinity, ink, settings.paper.color);
   return canvas;
 }
