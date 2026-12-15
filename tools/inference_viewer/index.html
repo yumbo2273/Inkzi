@@ -20,6 +20,9 @@
       <button type="button" id="export-png" aria-label="导出 PNG" title="导出 PNG" disabled>
         <span class="icon icon-download" aria-hidden="true"></span><span class="tool-label">导出 PNG</span>
       </button>
+      <button type="button" id="print-open" aria-label="打印" title="打印" disabled>
+        <span class="icon icon-print" aria-hidden="true"></span><span class="tool-label">打印</span>
+      </button>
       <button type="button" id="settings-toggle" aria-label="设置" title="设置" aria-expanded="false" aria-controls="inspector">
         <span class="icon icon-settings" aria-hidden="true"></span><span class="tool-label">设置</span>
       </button>
@@ -125,7 +128,50 @@
         </div>
       </div>
     </section>
+    <section id="print-panel" class="import-panel" role="dialog" aria-modal="true" aria-labelledby="print-title" hidden>
+      <div class="import-card print-card">
+        <header class="inspector-heading">
+          <h2 id="print-title">打印</h2>
+          <div class="inspector-actions">
+            <button type="button" id="print-close" aria-label="关闭打印">×</button>
+          </div>
+        </header>
+        <div class="import-body">
+          <div class="print-modes" role="radiogroup" aria-label="打印模式">
+            <label><input type="radio" name="print-mode" value="full" checked> 整页打印（模板+笔迹）</label>
+            <label><input type="radio" name="print-mode" value="ink"> 套打（只打笔迹到现成表单）</label>
+          </div>
+          <div class="print-grid">
+            <label>纸张
+              <select id="print-paper">
+                <option value="auto">按模板</option>
+                <option value="a4">A4</option>
+                <option value="a5">A5</option>
+                <option value="b5">B5</option>
+              </select>
+            </label>
+            <label>缩放 %
+              <input type="number" id="print-scale" min="80" max="120" step="0.5" value="100">
+            </label>
+            <label>左右偏移 mm
+              <input type="number" id="print-offset-x" min="-30" max="30" step="0.5" value="0">
+            </label>
+            <label>上下偏移 mm
+              <input type="number" id="print-offset-y" min="-30" max="30" step="0.5" value="0">
+            </label>
+          </div>
+          <p class="import-hint">套打先用废纸试打一张，量出笔迹与格子的偏差，再用偏移和缩放校准；校准值会自动记住。</p>
+          <img id="print-preview" class="print-preview" alt="打印预览">
+          <div class="import-row">
+            <button type="button" id="print-go">打印</button>
+          </div>
+          <p id="print-status" class="import-status" role="status"></p>
+        </div>
+      </div>
+    </section>
   </main>
+  <div id="print-area" aria-hidden="true"><img id="print-image" alt=""></div>
+  <style id="print-page-style"></style>
 
 </body>
 </html>

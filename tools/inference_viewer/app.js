@@ -1,5 +1,5 @@
 import { fitCanvas, layout, penAt } from "./paper.js";
-import { createInkLayer, createPencil, makePng, paintPaper, parkedPencil } from "./scene.js";
+import { createInkLayer, createPencil, makePng, makePrintCanvas, paintPaper, parkedPencil } from "./scene.js";
 import { clamp, mountSettings, settingsFrom } from "./settings.js";
 import { createWritingSound } from "./sound.js";
 import { createRegionInputs, normalizeRegions, placeRegions, regionItems } from "./fields.js";
@@ -18,6 +18,7 @@ const background = element("sheet");
 const writer = element("writer");
 const playButton = element("play");
 const exportButton = element("export-png");
+const printButton = element("print-open");
 const progress = element("progress");
 const settingsToggle = element("settings-toggle");
 const inspector = element("inspector");
@@ -197,6 +198,7 @@ function syncControls() {
     (!sections.length && !regions.some((region) => region.text.trim()));
   element("replay").disabled = playButton.disabled = progress.disabled = !hasInk;
   exportButton.disabled = !scene.exportBounds || exporting || Boolean(request?.presented);
+  printButton.disabled = exportButton.disabled;
   const action = playing ? "暂停" : (position > 0 && position < scene.duration ? "继续" : "播放");
   playButton.dataset.playing = String(playing);
   playButton.setAttribute("aria-label", action);
@@ -282,6 +284,8 @@ function extentRows() {
 function decorateScene(next) {
   const shown = shownTemplate();
   next.templateCells = shown ? layoutTemplate(next, shown).rows.flatMap((row) => row.cells) : [];
+  next.templatePage = shown?.page ?? null;
+  next.templateContentWidth = shown?.contentWidth ?? null;
   next.exportBounds = next.bounds ? [...next.bounds] : null;
   for (const cell of next.templateCells) {
     if (!cell.text && !cell.border) continue;
@@ -819,6 +823,80 @@ async function exportPng() {
     syncControls();
   }
 }
+
+
+// ---- Printing: full page (template + ink) or overprint (ink only
+// onto a pre-printed form), with mm calibration kept per browser.
+const printPanel = element("print-panel");
+const printSettingsKey = "inkzi.print.v1";
+function loadPrintSettings() {
+  try { return JSON.parse(localStorage.getItem(printSettingsKey)) || {}; } catch { return {}; }
+}
+function printOptions() {
+  const mode = document.querySelector('input[name="print-mode"]:checked')?.value ?? "full";
+  const paperChoice = element("print-paper").value;
+  const sizes = { a4: [210, 297], a5: [148, 210], b5: [176, 250] };
+  let paperMm = null;
+  if (sizes[paperChoice]) {
+    const landscape = scene.templatePage
+      ? scene.templatePage.width > scene.templatePage.height
+      : scene.frame?.orientation === "landscape";
+    paperMm = landscape ? [...sizes[paperChoice]].reverse() : sizes[paperChoice];
+  }
+  return {
+    inkOnly: mode === "ink",
+    paperMm,
+    scalePct: Number(element("print-scale").value) || 100,
+    offsetXMm: Number(element("print-offset-x").value) || 0,
+    offsetYMm: Number(element("print-offset-y").value) || 0,
+  };
+}
+function refreshPrintPreview() {
+  if (!scene.exportBounds) return;
+  const options = printOptions();
+  localStorage.setItem(printSettingsKey, JSON.stringify({
+    mode: options.inkOnly ? "ink" : "full",
+    paper: element("print-paper").value,
+    scalePct: options.scalePct, offsetXMm: options.offsetXMm, offsetYMm: options.offsetYMm,
+  }));
+  const { canvas: page, paperMm } = makePrintCanvas(scene, settings, { ...options, dpi: 150 });
+  element("print-preview").src = page.toDataURL("image/png");
+  element("print-status").textContent =
+    (options.inkOnly ? "套打：只打印笔迹，请把现成表单放进打印机。" : "整页打印：模板和笔迹一起打在白纸上。") +
+    ` 纸张 ${Math.round(paperMm[0])}×${Math.round(paperMm[1])}mm。`;
+  return paperMm;
+}
+function openPrint() {
+  const saved = loadPrintSettings();
+  const mode = saved.mode === "ink" ? "ink" : "full";
+  document.querySelector(`input[name="print-mode"][value="${mode}"]`).checked = true;
+  element("print-paper").value = saved.paper ?? "auto";
+  element("print-scale").value = saved.scalePct ?? 100;
+  element("print-offset-x").value = saved.offsetXMm ?? 0;
+  element("print-offset-y").value = saved.offsetYMm ?? 0;
+  printPanel.hidden = false;
+  refreshPrintPreview();
+}
+function doPrint() {
+  const options = printOptions();
+  const { canvas: page, paperMm } = makePrintCanvas(scene, settings, options);
+  const image = element("print-image");
+  image.src = page.toDataURL("image/png");
+  image.style.width = paperMm[0] + "mm";
+  image.style.height = paperMm[1] + "mm";
+  element("print-page-style").textContent =
+    `@page { size: ${paperMm[0]}mm ${paperMm[1]}mm; margin: 0; }`;
+  const start = () => window.print();
+  if (image.complete) start(); else image.onload = start;
+}
+printButton.addEventListener("click", openPrint);
+element("print-close").addEventListener("click", () => { printPanel.hidden = true; });
+element("print-go").addEventListener("click", doPrint);
+printPanel.addEventListener("change", refreshPrintPreview);
+printPanel.addEventListener("input", refreshPrintPreview);
+printPanel.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") printPanel.hidden = true;
+});
 
 settingsToggle.addEventListener("click", () => openSettings(inspector.hidden));
 element("close-settings").addEventListener("click", () => openSettings(false));

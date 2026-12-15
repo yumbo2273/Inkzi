@@ -224,17 +224,77 @@ export async function parseDocx(buffer, filename = "") {
     // the left, the cell on the right for the title blank, or the
     // label row above a tall box.
     placed.forEach((cell, index) => {
-      if (cell.text) return;
+      if (cell.text) {
+        if (span > 1) {
+          // A tall cell whose text ends with a colon prompt (checklist
+          // plus writing area in one cell): the lower part is fill-in.
+          if (span >= 6 && cell.text.trim().length > 60 && /[:：]$/.test(cell.text.trim())) {
+            const used = Math.max(1, Math.round(span * .45));
+            regions.push({
+              id: "r" + (regions.length + 1),
+              label: cell.text.trim().replace(/[:：]$/, "").split(/[◆。；;]/).pop().trim(),
+              x: cell.x,
+              row: firstRow + used,
+              width: cell.width,
+              rows: span - used,
+            });
+          }
+          return;
+        }
+        // Many printed forms hide fill-ins inside the text itself:
+        // "客户名称：      身份证号码：      ". Each run of spaces or
+        // underscores after a label becomes a region positioned by
+        // its share of the cell's text width.
+        const unit = (ch) => /[\u1100-\u9fff\uff00-\uff60]/.test(ch) ? 1 : .52;
+        const totalUnits = [...cell.text].reduce((sum, ch) => sum + unit(ch), 0) || 1;
+        let cursor = 0, labelStart = 0;
+        const chars = [...cell.text];
+        for (let i = 0; i < chars.length; i += 1) {
+          if (!/[\s_]/.test(chars[i])) { cursor += unit(chars[i]); continue; }
+          let j = i;
+          while (j < chars.length && /[\s_]/.test(chars[j])) j += 1;
+          const blankUnits = chars.slice(i, j).reduce((sum, ch) => sum + unit(ch), 0);
+          const rawLabel = chars.slice(labelStart, i).join("").trim();
+          const label = rawLabel.replace(/[:：]$/, "");
+          if (blankUnits >= 2.2 && /[:：]$/.test(rawLabel) && label.length <= 12) {
+            regions.push({
+              id: "r" + (regions.length + 1),
+              label,
+              x: cell.x + cell.width * cursor / totalUnits,
+              row: firstRow,
+              width: cell.width * blankUnits / totalUnits,
+              rows: span,
+            });
+          }
+          cursor += blankUnits;
+          if (blankUnits >= 2.2) labelStart = j;
+          i = j - 1;
+        }
+        const tail = chars.slice(labelStart).join("").trim();
+        if (/[:：]$/.test(tail) && tail.length <= 13 && chars.slice(0, labelStart).join("").trim()) {
+          const x = cell.x + cell.width * Math.min(cursor / totalUnits, .82);
+          regions.push({
+            id: "r" + (regions.length + 1),
+            label: tail.replace(/[:：]$/, ""),
+            x,
+            row: firstRow,
+            width: Math.min(cell.x + cell.width - x, cell.width * .3),
+            rows: span,
+          });
+        }
+        return;
+      }
       const left = placed[index - 1]?.text;
       const right = placed[index + 1]?.text;
       // Unbordered blanks are layout spacers, except the title blank
-      // before the department character, which is a fill-in.
-      if (!cell.border && right !== "科") return;
+      // before the department character and tall writing areas,
+      // which are fill-ins.
+      if (!cell.border && right !== "科" && span < 3) return;
       let label = "";
       if (right === "科") label = "科室";
       else if (left) label = left.replace(/[:：]$/, "");
       else if (previousLabel.endsWith("：") || previousLabel.endsWith(":")) {
-        label = previousLabel.replace(/[:：]$/, "");
+        label = previousLabel.replace(/[:：]$/, "").split(/[◆。；;]/).pop().trim();
       }
       if (!label) return;
       regions.push({

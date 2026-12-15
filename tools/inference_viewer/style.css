@@ -505,7 +505,8 @@ input[type="range"] { accent-color: var(--accent); }
   padding: 0 4px;
   color: color-mix(in srgb, var(--paper-ui) 88%, transparent);
   line-height: 1.18;
-  white-space: pre;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 /* Printed-form borders: data-border lists the sides to draw (t/l/r/b). */
 .template-cell[data-border] { border: 0 solid color-mix(in srgb, var(--paper-ui) 85%, transparent); }
@@ -557,4 +558,26 @@ input[type="range"] { accent-color: var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+.icon-print::before { inset: 6px 1px 3px; border: 1.3px solid currentColor; border-radius: 2px; }
+.icon-print::after { inset: 1px 4px 9px; border: 1.3px solid currentColor; border-bottom: 0; background: var(--paper-color, #fff); }
+.print-card { max-width: 560px; }
+.print-modes { display: grid; gap: 6px; font-size: .9rem; }
+.print-modes label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.print-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.print-grid label { display: grid; gap: 4px; font-size: .8rem; color: var(--muted); }
+.print-grid input, .print-grid select {
+  min-height: 34px; padding: 5px 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: #fff; color: var(--ink); width: 100%;
+}
+.print-preview {
+  width: 100%; max-height: 46vh; object-fit: contain;
+  border: 1px solid var(--border); border-radius: 6px; background: #fff;
+}
+#print-area { display: none; }
+@media print {
+  body > main { display: none !important; }
+  #print-area { display: block; }
+  #print-area img { display: block; }
 }

@@ -505,6 +505,116 @@ export function createPencil(canvas) {
   };
 }
 
+function paintTemplateCells(ctx, scene, ink) {
+  if (!scene.templateCells?.length) return;
+  ctx.save();
+  ctx.fillStyle = ink.color;
+  ctx.globalAlpha = .88;
+  ctx.textBaseline = "alphabetic";
+  for (const cell of scene.templateCells) {
+    if (cell.border) {
+      ctx.save();
+      ctx.globalAlpha = .9;
+      ctx.strokeStyle = ink.color;
+      ctx.lineWidth = cell.borderWidth ?? 1.5;
+      const right = cell.left + cell.width, bottom = cell.top + cell.height;
+      ctx.beginPath();
+      if (cell.border.includes("t")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(right, cell.top); }
+      if (cell.border.includes("l")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(cell.left, bottom); }
+      if (cell.border.includes("r")) { ctx.moveTo(right, cell.top); ctx.lineTo(right, bottom); }
+      if (cell.border.includes("b")) { ctx.moveTo(cell.left, bottom); ctx.lineTo(right, bottom); }
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (!cell.text) continue;
+    const family = cell.fontFamily
+      ? '"' + cell.fontFamily + '", "Songti SC", "STSong", SimSun, serif'
+      : scene.font.split("px ").slice(1).join("px ");
+    ctx.font = (cell.weight ?? 400) + " " + cell.fontSize + "px " + family;
+    ctx.textAlign = cell.align ?? "left";
+    const pad = cell.pad ?? 4;
+    const textX = cell.align === "center" ? cell.left + cell.width / 2
+      : cell.align === "right" ? cell.left + cell.width - pad : cell.left + pad;
+    const textY = cell.valign === "top" ? cell.top + cell.fontSize * .98
+      : cell.valign === "bottom" ? cell.top + cell.height - cell.fontSize * .22
+      : cell.top + cell.height / 2 + cell.fontSize * .35;
+    // Wrap long printed text (checklists) inside the cell instead of
+    // squeezing it onto one line.
+    const maxWidth = Math.max(1, cell.width - pad * 2);
+    if (ctx.measureText(cell.text).width <= maxWidth) {
+      ctx.fillText(cell.text, textX, textY, maxWidth);
+    } else {
+      ctx.textAlign = "left";
+      let line = "", lineY = cell.top + cell.fontSize * .98;
+      for (const ch of cell.text) {
+        if (line && ctx.measureText(line + ch).width > maxWidth) {
+          ctx.fillText(line, cell.left + pad, lineY);
+          line = ch === " " ? "" : ch;
+          lineY += cell.fontSize * 1.25;
+          if (lineY > cell.top + cell.height) break;
+        } else line += ch;
+      }
+      if (line && lineY <= cell.top + cell.height) ctx.fillText(line, cell.left + pad, lineY);
+    }
+  }
+  ctx.textAlign = "left";
+  ctx.restore();
+}
+
+const TWIPS_PER_MM = 1440 / 25.4;
+
+// Render one printable page at print resolution. With a Word template
+// the frame maps onto the template's real page geometry (margins and
+// content width in twips), so ink lands where the printed form expects
+// it; offsetMm/scalePct are the user's printer calibration. inkOnly
+// skips the template itself for overprinting on pre-printed forms.
+export function makePrintCanvas(scene, settings, options = {}) {
+  const dpi = options.dpi ?? 300;
+  const page = scene.templatePage;
+  const landscape = page ? page.width > page.height
+    : scene.frame ? scene.frame.orientation === "landscape"
+    : (scene.exportBounds?.[2] - scene.exportBounds?.[0]) > (scene.exportBounds?.[3] - scene.exportBounds?.[1]);
+  const paperMm = options.paperMm ?? (page
+    ? [page.width / TWIPS_PER_MM, page.height / TWIPS_PER_MM]
+    : landscape ? [297, 210] : [210, 297]);
+  const pxPerMm = dpi / 25.4;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(paperMm[0] * pxPerMm);
+  canvas.height = Math.round(paperMm[1] * pxPerMm);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  let scale, originX, originY;
+  if (scene.frame && page && scene.templateContentWidth) {
+    const contentXMm = (page.marginLeft ?? 567) / TWIPS_PER_MM;
+    const contentYMm = (page.marginTop ?? 567) / TWIPS_PER_MM;
+    const contentWMm = scene.templateContentWidth / TWIPS_PER_MM;
+    scale = contentWMm * pxPerMm / scene.frame.width;
+    originX = contentXMm * pxPerMm - scene.frame.left * scale;
+    originY = contentYMm * pxPerMm - scene.frame.top * scale;
+  } else {
+    const [x0, y0, x1, y1] = scene.exportBounds || scene.bounds;
+    const marginMm = 10;
+    scale = Math.min((paperMm[0] - marginMm * 2) * pxPerMm / Math.max(1, x1 - x0),
+      (paperMm[1] - marginMm * 2) * pxPerMm / Math.max(1, y1 - y0));
+    originX = (canvas.width - (x1 + x0) * scale) / 2;
+    originY = (canvas.height - (y1 + y0) * scale) / 2;
+  }
+  const userScale = (options.scalePct ?? 100) / 100;
+  ctx.translate(canvas.width / 2 + (options.offsetXMm ?? 0) * pxPerMm,
+    canvas.height / 2 + (options.offsetYMm ?? 0) * pxPerMm);
+  ctx.scale(userScale, userScale);
+  ctx.translate(-canvas.width / 2, -canvas.height / 2);
+  ctx.translate(originX, originY);
+  ctx.scale(scale, scale);
+
+  const ink = { ...brush, ...settings.ink };
+  if (!options.inkOnly) paintTemplateCells(ctx, scene, ink);
+  for (const action of scene.actions) paintAction(ctx, scene, action, Infinity, ink, "#ffffff");
+  return { canvas, paperMm };
+}
+
 export function makePng(scene, settings) {
   const [x0, y0, x1, y1] = scene.exportBounds || scene.bounds;
   const spanX = Math.max(x1 - x0, scene.em * .62);
@@ -526,43 +636,7 @@ export function makePng(scene, settings) {
   ctx.scale(scale, scale);
   paintPaper(ctx, scene, settings.paper, { x: -x / scale, y: -y / scale, width: width / scale, height: height / scale }, scale);
   const ink = { ...brush, ...settings.ink };
-  if (scene.templateCells?.length) {
-    ctx.save();
-    ctx.fillStyle = ink.color;
-    ctx.globalAlpha = .88;
-    ctx.textBaseline = "alphabetic";
-    for (const cell of scene.templateCells) {
-      if (cell.border) {
-        ctx.save();
-        ctx.globalAlpha = .9;
-        ctx.strokeStyle = ink.color;
-        ctx.lineWidth = cell.borderWidth ?? 1.5;
-        const right = cell.left + cell.width, bottom = cell.top + cell.height;
-        ctx.beginPath();
-        if (cell.border.includes("t")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(right, cell.top); }
-        if (cell.border.includes("l")) { ctx.moveTo(cell.left, cell.top); ctx.lineTo(cell.left, bottom); }
-        if (cell.border.includes("r")) { ctx.moveTo(right, cell.top); ctx.lineTo(right, bottom); }
-        if (cell.border.includes("b")) { ctx.moveTo(cell.left, bottom); ctx.lineTo(right, bottom); }
-        ctx.stroke();
-        ctx.restore();
-      }
-      if (!cell.text) continue;
-      const family = cell.fontFamily
-        ? '"' + cell.fontFamily + '", "Songti SC", "STSong", SimSun, serif'
-        : scene.font.split("px ").slice(1).join("px ");
-      ctx.font = (cell.weight ?? 400) + " " + cell.fontSize + "px " + family;
-      ctx.textAlign = cell.align ?? "left";
-      const pad = cell.pad ?? 4;
-      const textX = cell.align === "center" ? cell.left + cell.width / 2
-        : cell.align === "right" ? cell.left + cell.width - pad : cell.left + pad;
-      const textY = cell.valign === "top" ? cell.top + cell.fontSize * .98
-        : cell.valign === "bottom" ? cell.top + cell.height - cell.fontSize * .22
-        : cell.top + cell.height / 2 + cell.fontSize * .35;
-      ctx.fillText(cell.text, textX, textY, Math.max(1, cell.width - pad * 2));
-    }
-    ctx.textAlign = "left";
-    ctx.restore();
-  }
+  paintTemplateCells(ctx, scene, ink);
   for (const action of scene.actions) paintAction(ctx, scene, action, Infinity, ink, settings.paper.color);
   return canvas;
 }
