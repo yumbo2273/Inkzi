@@ -10,7 +10,44 @@
 </head>
 <body>
   <main class="workspace" id="workspace" aria-label="Inkzi 笔迹预览">
+    <section id="home" class="home" aria-labelledby="home-title">
+      <div class="home-inner">
+        <header class="home-brand">
+          <p class="home-eyebrow">手写笔迹生成</p>
+          <h1 id="home-title">Inkzi</h1>
+          <p class="home-tagline">选一张表单，把要填的字写成手写笔迹，打印或套打到现成表格上。</p>
+          <button type="button" id="home-continue" class="home-continue" hidden></button>
+        </header>
+        <div class="home-main">
+          <section class="home-block" aria-labelledby="home-pick-title">
+            <div class="home-block-head">
+              <h2 id="home-pick-title">选择模板</h2>
+              <span id="home-library-count" class="home-count"></span>
+            </div>
+            <div id="home-library" class="home-library"></div>
+            <p id="home-library-empty" class="home-empty" hidden>还没有保存的模板。导入一张 Word 表单后，它会自动存到这里，下次打开直接选。</p>
+          </section>
+          <div class="home-actions">
+            <button type="button" id="home-import" class="home-action">
+              <span class="home-action-title">导入模板</span>
+              <span class="home-action-hint">Word 表单、CSV、文本，空格自动设为输入区</span>
+            </button>
+            <button type="button" id="home-settings" class="home-action">
+              <span class="home-action-title">系统设置</span>
+              <span class="home-action-hint">书写者、笔迹、纸面与打印校准</span>
+            </button>
+            <button type="button" id="home-blank" class="home-action home-action-quiet">
+              <span class="home-action-title">空白纸面</span>
+              <span class="home-action-hint">不用模板，直接在纸上写</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
     <nav id="toolbar" class="toolbar paper-controls" aria-label="纸面工具">
+      <button type="button" id="home-open" aria-label="返回首页" title="返回首页">
+        <span class="icon icon-home" aria-hidden="true"></span><span class="tool-label">首页</span>
+      </button>
       <button type="button" id="template-open" aria-label="新建模板" title="新建模板">
         <span class="icon icon-import" aria-hidden="true"></span><span class="tool-label">模板</span>
       </button>

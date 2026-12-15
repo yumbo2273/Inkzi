@@ -761,6 +761,70 @@ function applyTemplate(next) {
     : "模板已应用：在输入区里输入文字，按 Enter 生成手写笔迹。");
   const first = regions[0];
   if (first) regionInputs.focus(first.id);
+  rememberTemplate();
+}
+
+// --- Home screen: pick a template, import one, or open settings. ---
+// Applied templates are kept in a small library so the first screen can
+// offer them again; only geometry is stored, never filled-in text.
+const libraryKey = "inkzi.library.v1";
+const home = element("home");
+
+function loadLibrary() {
+  try {
+    const list = JSON.parse(localStorage.getItem(libraryKey));
+    return Array.isArray(list) ? list.filter((entry) => entry?.template) : [];
+  } catch { return []; }
+}
+
+function rememberTemplate() {
+  if (!template) return;
+  const name = (template.filename || "未命名模板").replace(/\.[^.]+$/, "");
+  const entry = {
+    name, savedAt: Date.now(), template,
+    regions: regions.map(({ id, label, x, row, width, rows }) => ({ id, label, x, row, width, rows })),
+  };
+  const list = [entry, ...loadLibrary().filter((item) => item.name !== name)].slice(0, 24);
+  try { localStorage.setItem(libraryKey, JSON.stringify(list)); } catch { /* library is a convenience */ }
+}
+
+function renderHome() {
+  const list = loadLibrary();
+  const box = element("home-library");
+  box.replaceChildren();
+  element("home-library-empty").hidden = list.length > 0;
+  element("home-library-count").textContent = list.length ? list.length + " 张已保存" : "";
+  for (const entry of list) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "home-card";
+    const landscape = entry.template.page?.orientation === "landscape";
+    const sheet = document.createElement("span");
+    sheet.className = "home-sheet";
+    sheet.style.aspectRatio = landscape ? "1.55" : "0.72";
+    const name = document.createElement("span");
+    name.className = "home-card-name";
+    name.textContent = entry.name;
+    const meta = document.createElement("span");
+    meta.className = "home-card-meta";
+    meta.textContent = (landscape ? "横向" : "纵向") + " · " + entry.regions.length + " 个输入区";
+    card.append(sheet, name, meta);
+    card.addEventListener("click", () => {
+      home.hidden = true;
+      applyTemplate({ template: entry.template, regions: entry.regions });
+    });
+    box.append(card);
+  }
+  const cont = element("home-continue");
+  if (template) {
+    cont.hidden = false;
+    cont.textContent = "继续填写《" + (template.filename || "当前模板").replace(/\.[^.]+$/, "") + "》→";
+  } else cont.hidden = true;
+}
+
+function showHome() {
+  renderHome();
+  home.hidden = false;
 }
 
 function resetTemplate() {
@@ -899,6 +963,18 @@ printPanel.addEventListener("keydown", (event) => {
 });
 
 settingsToggle.addEventListener("click", () => openSettings(inspector.hidden));
+element("home-open").addEventListener("click", showHome);
+element("home-continue").addEventListener("click", () => { home.hidden = true; });
+element("home-blank").addEventListener("click", () => {
+  home.hidden = true;
+  if (template) resetTemplate();
+  paperInput.focus({ preventScroll: true });
+});
+element("home-import").addEventListener("click", () => {
+  home.hidden = true;
+  element("template-open").click();
+});
+element("home-settings").addEventListener("click", () => openSettings(true));
 element("close-settings").addEventListener("click", () => openSettings(false));
 inspector.addEventListener("keydown", (event) => {
   if (event.key === "Escape") openSettings(false);
@@ -1041,4 +1117,6 @@ if (scene.bounds) {
 }
 new ResizeObserver(() => arrange()).observe(paperWindow);
 loadCapabilities();
-if (!regions.length) paperInput.focus({ preventScroll: true });
+// First screen is the home page: pick a template, import one, or settings.
+rememberTemplate();
+showHome();
